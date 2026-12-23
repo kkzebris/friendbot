@@ -17,18 +17,22 @@ Start:   python3 friendbot.py      (Mac, Linux)
          python friendbot.py       (Windows)
 Moving to another computer: copy this file and the folder "friendbot_data".
 Options: --data FOLDER   keep another friend in a separate folder
+         --phone         also open it to your phone on the same Wi-Fi, with a secret link
          --port N        use another port for the page (default 8765)
          --ollama-port N if Ollama does not run on 11434
          --no-browser    do not open the page automatically
 """
 
 import argparse
+import hmac
 import json
 import math
 import os
 import random
 import re
+import secrets
 import shutil
+import socket
 import statistics
 import sys
 import threading
@@ -49,6 +53,7 @@ CORE_EXAMPLES = 10        # fixed example replies (cached by Ollama between mess
 CLOSE_EXAMPLES = 6        # example replies picked to match the current message
 HISTORY_TURNS = 24        # how much of the running chat the model sees
 SHOWN = 300               # newest messages of a long import shown for checking
+PULSE = 8                 # seconds between signs of life while the model works
 MAX_BODY = 40 * 1024 * 1024
 
 # --------------------------------------------------------------------------
@@ -1069,7 +1074,11 @@ PAGE = r"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="friendbot">
 <title>friendbot</title>
 <link rel="icon" href="data:,">
 <style>
@@ -1187,6 +1196,9 @@ label.check{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:1
 @media (max-width:820px){
   body.phone #talk{width:100%;height:100dvh;border:0;border-radius:0} body.phone{background:var(--stage)}
   body{display:block} body:not(.closed) #talk{display:none} #work{height:100dvh;padding:18px 16px 32px}
+  body #talk header{padding-top:calc(10px + env(safe-area-inset-top))} #send{padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+  body #work{padding-top:calc(18px + env(safe-area-inset-top));padding-bottom:calc(32px + env(safe-area-inset-bottom))}
+  input[type=text],select,#work textarea{font-size:16px}
   #close{display:inline-block!important} #talk header{padding:10px 12px;gap:4px} #top{padding:4px}
 }
 </style>
@@ -1195,7 +1207,7 @@ label.check{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:1
 <main id="work">
   <div class="row" style="justify-content:space-between"><h1>friendbot</h1>
     <div class="row"><button id="theme"></button><button id="close" style="display:none">Open chat</button></div></div>
-  <p class="soft small" style="margin-top:6px">Runs on this computer only. Ask your friend before you add your chats with them.</p>
+  <p class="soft small" style="margin-top:6px">Runs on your own computer only.</p>
   <div id="setup" class="note" hidden></div>
   <div id="problem" class="note" role="alert" hidden></div>
 
@@ -1261,6 +1273,12 @@ label.check{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:1
     <div class="field"><label for="talker">Chats</label><select id="talker"></select></div>
   </section>
 
+  <section id="phonebox" hidden>
+    <h2>On your phone</h2>
+    <p class="soft small">Open this link on your phone while it is in the same Wi-Fi. Anyone with the link can read this chat, so keep it to yourself.</p>
+    <div id="phonelinks"></div>
+  </section>
+
   <section>
     <h2>Your data</h2>
     <p class="soft small">Screenshots are not saved. Messages, links, profile and this chat are stored in <span id="folder" style="overflow-wrap:anywhere"></span></p>
@@ -1292,7 +1310,7 @@ async function api(path, body) {
   try {
     r = await fetch('/api/' + path, body === undefined ? {} :
       {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Friendbot': '1'}, body: JSON.stringify(body)});
-  } catch { throw new Error('friendbot was closed. Start friendbot.py again and reload this page.'); }
+  } catch { throw new Error('No connection to friendbot. Check that it is still running on your computer.'); }
   const d = await r.json();
   if (d.error) throw new Error(d.error);
   S = d; return d;
@@ -1313,7 +1331,7 @@ function dress(node) {
 }
 const face = () => dress(el('div', {className: 'face ai', title: 'AI imitation'}));
 
-function drawPanel() { $('panel').textContent = document.body.classList.contains('closed') ? 'Setup' : 'Hide setup'; }
+function drawPanel() { $('log').scrollTop = $('log').scrollHeight; $('panel').textContent = document.body.classList.contains('closed') ? 'Setup' : 'Hide setup'; }
 function put(id, value) { if (document.activeElement !== $(id)) $(id).value = value; }
 function draw() {
   if (!S) return;
@@ -1325,6 +1343,8 @@ function draw() {
   put('friend', S.friend); put('username', S.username ? '@' + S.username : ''); put('voice', S.voice); put('rate', S.rate); put('own', S.own);
   $('rate').options[0].textContent = `As often as they really do (${S.learned_rate} of turns)`;
   $('folder').textContent = S.folder;
+  $('phonebox').hidden = !S.links.length;
+  $('phonelinks').replaceChildren(...S.links.map(x => el('p', {}, el('code', {textContent: x}))));
   for (const key of ['reader', 'talker']) {
     const list = S.models.filter(m => key === 'talker' || m.vision);
     $(key).replaceChildren(...(list.length ? list : [{name: ''}]).map(m =>
@@ -1467,7 +1487,12 @@ setInterval(async () => {
   try { await api('unprompted', {}); } catch { return; }
   if (S.chat.length > before) { if (document.hidden) document.title = `(${++unread}) ${nick()}`; drawChat(); }
 }, 5000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { unread = 0; document.title = 'friendbot'; } });
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) return;
+  unread = 0; document.title = 'friendbot';
+  /* A phone drops the connection when it locks; the reply was still saved. */
+  if (S && !waiting && !reading && fixing < 0) try { await api('state'); problem(''); draw(); } catch {}
+});
 
 /* Pictures are shrunk here, sent to the local model, and then forgotten. */
 async function bitmap(file) { try { return await createImageBitmap(file); } catch { throw new Error('cannot be opened. Save it as PNG or JPG.'); } }
@@ -1567,10 +1592,28 @@ run('state').then(() => { if (S && S.chat.length && innerWidth <= 820) { documen
 
 
 # --------------------------------------------------------------------------
-# Web server, reachable from this computer only
+# Web server, reachable from this computer only unless started with --phone
 # --------------------------------------------------------------------------
 
-def make_handler(app, port):
+def phone_links(folder, port):
+    """Links for the phone. The key in them stays the same, so a saved icon keeps working."""
+    file = Path(folder) / "phone_key.txt"
+    key = file.read_text("utf-8").strip() if file.exists() else ""
+    if len(key) < 12:
+        key = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(14))
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(key, "utf-8")
+    hosts = [socket.gethostname()] if socket.gethostname().endswith(".local") else []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))     # sends nothing, only shows the Wi-Fi address
+            hosts.append(probe.getsockname()[0])
+        except OSError:
+            pass
+    return key, ["http://%s:%d/?key=%s" % (h, port, key) for h in hosts]
+
+
+def make_handler(app, port, key="", links=()):
     routes = {"/api/settings": app.settings, "/api/shot": app.read_shot, "/api/shot/edit": app.edit_message,
               "/api/shot/drop": app.drop_shot, "/api/import": app.import_chat, "/api/learn": app.learn,
               "/api/links": app.add_links, "/api/links/drop": app.drop_link, "/api/titles": app.titles,
@@ -1582,30 +1625,79 @@ def make_handler(app, port):
         def log_message(self, *a):
             pass
 
+        def allowed(self):
+            """This computer always; a phone only with the key from its link."""
+            if self.client_address[0] == "127.0.0.1":
+                return self.headers.get("Host") in hosts
+            given = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("key", [""])[0]
+            cookie = re.search(r"friendbot_key=(\w+)", self.headers.get("Cookie") or "")
+            return bool(key) and any(hmac.compare_digest(x.encode(), key.encode())
+                                     for x in (given, cookie.group(1) if cookie else ""))
+
         def reply(self, code, body, kind="application/json"):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.head(code, kind, len(data))
+            self.send(data)
+
+        def send(self, data):
+            try:
+                self.wfile.write(data)
+                self.wfile.flush()
+                return True
+            except OSError:
+                return False                    # the page was closed while waiting
+
+        def head(self, code, kind, size=None):
             try:
                 self.send_response(code)
+                if key and code == 200 and self.client_address[0] != "127.0.0.1":
+                    self.send_header("Set-Cookie", "friendbot_key=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict" % key)
                 self.send_header("Content-Type", kind if kind.startswith("image/") else kind + "; charset=utf-8")
                 self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Content-Length", str(len(data)))
+                if size is not None:
+                    self.send_header("Content-Length", str(size))
                 self.send_header("Cache-Control", "no-store")
                 # The page itself cannot load from or send to anywhere else.
                 self.send_header("Content-Security-Policy",
                                  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
                                  "img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'")
                 self.end_headers()
-                self.wfile.write(data)
             except OSError:
-                pass                            # the page was closed while waiting
+                pass
 
         def state(self):
-            return dict(app.view(), folder=str(app.store.folder.resolve()))
+            here = self.client_address[0] == "127.0.0.1"
+            return dict(app.view(), folder=str(app.store.folder.resolve()), links=list(links) if here else [])
+
+        def work(self, action, body):
+            """Run one action. Blanks keep slow answers from timing out in the browser."""
+            box = {}
+
+            def job():
+                try:
+                    action(body)
+                    box["out"] = self.state()
+                except Problem as e:
+                    box["out"] = {"error": str(e)}
+                except Exception as e:          # show it instead of hanging the page
+                    print("Error:", repr(e), file=sys.stderr)
+                    box["out"] = {"error": "Something went wrong: %s" % e}
+
+            thread = threading.Thread(target=job)
+            thread.start()
+            self.head(200, "application/json")
+            thread.join(PULSE)
+            while thread.is_alive():
+                if not self.send(b" "):
+                    return                      # the job still finishes and is saved
+                thread.join(PULSE)
+            self.send(json.dumps(box["out"], ensure_ascii=False).encode("utf-8"))
 
         def do_GET(self):
-            if self.headers.get("Host") not in hosts:
-                return self.reply(403, {"error": "Only reachable from this computer."})
-            if self.path == "/":
+            if not self.allowed():
+                return self.reply(403, b"<!DOCTYPE html><meta name=viewport content='width=device-width'><p>Open the full link "
+                                       b"that friendbot shows on your computer, including the part after ?key=", "text/html")
+            if urllib.parse.urlsplit(self.path).path == "/":
                 return self.reply(200, PAGE.encode("utf-8"), "text/html")
             if self.path == "/api/state":
                 return self.reply(200, self.state())
@@ -1617,21 +1709,17 @@ def make_handler(app, port):
 
         def do_POST(self):
             # The extra header keeps other websites from calling this server.
-            if self.headers.get("Host") not in hosts or self.headers.get("X-Friendbot") != "1":
-                return self.reply(403, {"error": "Only reachable from this computer."})
+            if not self.allowed() or self.headers.get("X-Friendbot") != "1":
+                return self.reply(403, {"error": "Not allowed. Open the full link that friendbot shows on your computer."})
             action = routes.get(self.path)
             size = int(self.headers.get("Content-Length") or 0)
             if not action or size > MAX_BODY:
                 return self.reply(404, {"error": "Not found, or the file is too big."})
             try:
                 body = json.loads(self.rfile.read(size) or b"{}")
-                action(body if isinstance(body, dict) else {})
-                self.reply(200, self.state())
-            except Problem as e:
-                self.reply(200, {"error": str(e)})
-            except Exception as e:              # show it instead of hanging the page
-                print("Error:", repr(e), file=sys.stderr)
-                self.reply(200, {"error": "Something went wrong: %s" % e})
+            except ValueError:
+                body = {}
+            self.work(action, body if isinstance(body, dict) else {})
 
     return Handler
 
@@ -1640,20 +1728,24 @@ def main():
     here = Path(__file__).resolve().parent
     p = argparse.ArgumentParser(description="Chat with a local AI imitation of how a friend texts.")
     p.add_argument("--data", default=str(here / "friendbot_data"))
+    p.add_argument("--phone", action="store_true")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--ollama-port", type=int, default=11434)
     p.add_argument("--no-browser", action="store_true")
     a = p.parse_args()
 
     app = App(Store(a.data), Ollama(a.ollama_port))
+    key, links = phone_links(a.data, a.port) if a.phone else ("", [])
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"   # Windows would start a second copy
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(app, a.port))
+        server = ThreadingHTTPServer(("0.0.0.0" if a.phone else "127.0.0.1", a.port), make_handler(app, a.port, key, links))
     except OSError:
         sys.exit("Port %d is in use. friendbot may already be running; otherwise try --port %d." % (a.port, a.port + 1))
     server.daemon_threads = True
     url = "http://127.0.0.1:%d" % a.port
     print("friendbot is running at %s\nClose this window or press Ctrl+C to stop it." % url)
+    if links:
+        print("\nOn your phone, in the same Wi-Fi, open:\n  " + "\n  or  ".join(links))
     if not a.no_browser:
         threading.Timer(0.5, webbrowser.open, [url]).start()
     try:
