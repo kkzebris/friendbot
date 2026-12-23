@@ -11,9 +11,11 @@ this file until you press "Delete everything".
 Needs: Python 3.9 or newer (no extra packages) and Ollama with one vision model:
 
     ollama pull qwen3-vl:4b-instruct      (3.3 GB)
-    ollama pull qwen3-vl:8b-instruct      (6.2 GB, better, wants a graphics card)
+    ollama pull qwen3-vl:8b-instruct      (6.2 GB, for stronger computers)
 
-Start:   python friendbot.py
+Start:   python3 friendbot.py      (Mac, Linux)
+         python friendbot.py       (Windows)
+Moving to another computer: copy this file and the folder "friendbot_data".
 Options: --data FOLDER   keep another friend in a separate folder
          --port N        use another port for the page (default 8765)
          --ollama-port N if Ollama does not run on 11434
@@ -695,7 +697,7 @@ class Ollama:
 # Saved data
 # --------------------------------------------------------------------------
 
-EMPTY = {"friend": "", "username": "", "pfp": "", "theme": "dark", "reader": "", "talker": "", "shots": [],
+EMPTY = {"friend": "", "username": "", "pfp": "", "theme": "dark", "color": "#3a66e8", "phone": True, "reader": "", "talker": "", "shots": [],
          "voice": "", "fixes": [], "chat": [], "videos": [], "rate": "auto", "own": "off", "next_at": 0}
 RATES = {"auto": None, "never": 0.0, "some": 0.15, "lots": 0.4}
 OWN = {"off": 0, "hour": 3600, "ten": 600}      # seconds between videos sent unprompted
@@ -817,6 +819,10 @@ class App:
             for key, allowed in (("theme", ("dark", "light")), ("rate", RATES), ("own", OWN)):
                 if b.get(key) in allowed:
                     s[key] = b[key]
+            if re.fullmatch(r"#[0-9a-f]{6}", str(b.get("color", "")).lower()):
+                s["color"] = b["color"].lower()
+            if isinstance(b.get("phone"), bool):
+                s["phone"] = b["phone"]
             if "own" in b:
                 self.plan_next()
             self.store.save()
@@ -1069,7 +1075,7 @@ PAGE = r"""<!DOCTYPE html>
 <style>
 :root{
   --stage:#000; --panel:#141417; --sheet:#25252b; --ink:#f4f4f6; --soft:#a6a6b0; --line:#303038;
-  --me:#3a66e8; --link:#93b2ff; --warn:#ffc58f; --warnbg:#3a2716; color-scheme:dark;
+  --me:#3a66e8; --onme:#fff; --link:#93b2ff; --warn:#ffc58f; --warnbg:#3a2716; color-scheme:dark;
   --head:Bahnschrift,"DIN Alternate","Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
   --body:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
 }
@@ -1115,7 +1121,7 @@ summary{cursor:pointer;padding:9px 2px;overflow-wrap:anywhere}
 .msg{display:flex;gap:2px;align-items:center;margin:4px 0}
 .msg.me{flex-direction:row-reverse}
 .msg [contenteditable]{max-width:74%;min-width:40px;padding:5px 10px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sheet)}
-.msg.me [contenteditable]{background:var(--me);color:#fff}
+.msg.me [contenteditable]{background:var(--me);color:var(--onme)}
 .msg .tag{font-size:12px;color:var(--soft);padding:0 4px}
 .msg button,.link button{border:0;padding:2px 7px;color:var(--soft)} .msg button:hover,.link button:hover{color:var(--link)}
 .link{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0}
@@ -1142,7 +1148,7 @@ summary{cursor:pointer;padding:9px 2px;overflow-wrap:anywhere}
 .stack{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
 .turn.me .stack{align-items:flex-end}
 .bub{max-width:min(82%,460px);padding:9px 14px;border-radius:20px;background:var(--sheet);white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;line-height:1.4}
-.turn.me .bub{background:var(--me);color:#fff}
+.turn.me .bub{background:var(--me);color:var(--onme)}
 .turn.bot .bub{border-bottom-left-radius:6px} .turn.me .bub{border-bottom-right-radius:6px}
 .tools{grid-column:2;display:flex;gap:6px;min-height:24px;font-size:13px}
 .turn.me .tools{grid-column:1;justify-content:flex-end}
@@ -1167,11 +1173,19 @@ summary{cursor:pointer;padding:9px 2px;overflow-wrap:anywhere}
 #send form:focus-within{outline:2px solid var(--link)}
 #send textarea{resize:none;max-height:150px;font-size:16px;background:none;border:0;outline:0;padding:8px}
 #go{background:var(--me);border:0;border-radius:50%;width:40px;height:40px;padding:0;display:grid;place-items:center;flex:none}
-#go svg{width:20px;height:20px;fill:#fff}
+#go svg{width:20px;height:20px;fill:var(--onme)}
 #empty{max-width:380px;margin:14vh auto 0;color:var(--soft);text-align:center}
 #empty .face{width:88px;height:88px;font-size:38px;margin:0 auto 18px} #empty .face.ai::after{font-size:12px}
 #empty h2{color:var(--ink);font-size:21px;margin-bottom:8px}
+body.phone #talk{align-self:center;justify-self:center;width:min(430px,calc(100% - 48px));height:min(calc(100dvh - 40px),900px);border:1px solid var(--line);border-radius:34px;overflow:hidden;background:var(--stage)}
+body.phone{background:var(--panel)} body.phone #work{border-right:1px solid var(--line)}
+body.phone #talk header{padding:12px;gap:2px} body.phone #talk header button{padding:6px 9px;font-size:13px} body.phone #talk header #top{padding:2px 6px;font-size:15px;max-width:230px}
+.swatches{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.swatches button{width:32px;height:32px;border-radius:50%;padding:0;border:0} .swatches button[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:3px}
+.swatches input{width:44px;height:32px;padding:0;border:0;background:none;cursor:pointer}
+label.check{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px;cursor:pointer;margin:14px 0 0} label.check input{width:18px;height:18px;margin:0;accent-color:var(--me)}
 @media (max-width:820px){
+  body.phone #talk{width:100%;height:100dvh;border:0;border-radius:0} body.phone{background:var(--stage)}
   body{display:block} body:not(.closed) #talk{display:none} #work{height:100dvh;padding:18px 16px 32px}
   #close{display:inline-block!important} #talk header{padding:10px 12px;gap:4px} #top{padding:4px}
 }
@@ -1195,6 +1209,13 @@ summary{cursor:pointer;padding:9px 2px;overflow-wrap:anywhere}
       </div>
     </div>
     <div class="row small" style="margin-top:8px"><button class="text" id="picpick">Change picture</button><button class="text" id="picgone">Remove picture</button></div>
+  </section>
+
+  <section>
+    <h2>Look</h2>
+    <label for="mycolor">Color of your messages</label>
+    <div class="swatches" id="swatches"></div>
+    <label class="check"><input type="checkbox" id="phone"> Phone-size chat</label>
   </section>
 
   <section>
@@ -1309,11 +1330,26 @@ function draw() {
     $(key).replaceChildren(...(list.length ? list : [{name: ''}]).map(m =>
       el('option', {value: m.name, textContent: m.name || 'None installed', selected: m.name === S[key]})));
   }
-  drawPanel(); drawSetup(); drawShots(); drawVideos(); drawChat();
+  drawLook(); drawPanel(); drawSetup(); drawShots(); drawVideos(); drawChat();
   $('facts').replaceChildren(...S.facts.map(f => el('li', {textContent: f})));
   $('learn').disabled = learning || !S.count.friend || !S.talker;
   $('learn').textContent = learning ? 'Reading your chats…' : S.voice ? 'Describe the voice again' : 'Describe the voice';
   $('voicebox').hidden = !S.voice;
+}
+
+const COLORS = {Blue: '#3a66e8', Green: '#1f8a5b', Orange: '#e0762b', Violet: '#7a4fd0', Yellow: '#f2c94c', Slate: '#56657a'};
+function drawLook() {
+  const c = S.color, n = parseInt(c.slice(1), 16), lin = v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  const light = .2126 * lin(n >> 16) + .7152 * lin(n >> 8 & 255) + .0722 * lin(n & 255);
+  document.documentElement.style.setProperty('--me', c);
+  document.documentElement.style.setProperty('--onme', light > .3 ? '#000' : '#fff');
+  document.body.classList.toggle('phone', S.phone); $('phone').checked = S.phone;
+  if (document.activeElement && document.activeElement.id === 'mycolor') return;
+  const own = el('input', {type: 'color', id: 'mycolor', value: c, title: 'Any other color', onchange: e => { e.target.blur(); run('settings', {color: e.target.value}); }});
+  $('swatches').replaceChildren(...Object.entries(COLORS).map(([name, hex]) => {
+    const b = el('button', {title: name, ariaLabel: name, onclick: () => run('settings', {color: hex})});
+    b.style.background = hex; b.setAttribute('aria-pressed', hex === c); return b;
+  }), own);
 }
 
 function drawSetup() {
@@ -1503,6 +1539,7 @@ $('pic').onchange = async e => {
 $('picpick').onclick = () => $('pic').click();
 $('picgone').onclick = () => run('settings', {pfp: ''});
 for (const key of ['friend', 'username', 'reader', 'talker', 'voice', 'rate', 'own']) $(key).onchange = e => run('settings', {[key]: e.target.value});
+$('phone').onchange = e => run('settings', {phone: e.target.checked});
 $('theme').onclick = () => run('settings', {theme: S.theme === 'dark' ? 'light' : 'dark'});
 $('panel').onclick = $('close').onclick = () => { document.body.classList.toggle('closed'); drawPanel(); };
 $('top').onclick = () => { document.body.classList.remove('closed'); drawPanel(); $('work').scrollTop = 0; $('friend').focus(); };
